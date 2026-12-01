@@ -48,13 +48,25 @@ const LINES=[
   [16,17,18],[22,21,20],[16,23,22],[18,19,20], /* inner square */
   [7,15,23],[3,11,19],[1,9,17],[5,13,21]       /* the four spokes */
 ];
+/**
+ * Build ADJ: for each point, the indices of points reachable in one slide
+ * along a mill line (used for sliding-phase move generation).
+ */
 const ADJ=(function(){
   const adj=[];
   for(let i=0;i<24;i++) adj.push([]);
+  /**
+   * Adds a bidirectional adjacency between two points.
+   * @param {number} a - point index
+   * @param {number} b - point index
+   */
   const add=function(a,b){ if(adj[a].indexOf(b)<0) adj[a].push(b); if(adj[b].indexOf(a)<0) adj[b].push(a); };
   LINES.forEach(function(l){ add(l[0],l[1]); add(l[1],l[2]); });
   return adj;
 })();
+/**
+ * Build LINES_OF: for each point, the indices of the mill lines through it.
+ */
 const LINES_OF=(function(){
   const out=[];
   for(let i=0;i<24;i++) out.push([]);
@@ -63,7 +75,17 @@ const LINES_OF=(function(){
 })();
 
 const LETTERS='abcdefg';
+/**
+ * Board point name in letter+number form ('d2').
+ * @param {number} i - point index 0-23
+ * @returns {string} e.g. 'd2'
+ */
 function pointName(i){ return LETTERS[POINTS[i][0]]+(POINTS[i][1]+1); }
+/**
+ * Parse a point name like 'd2' back to its index.
+ * @param {string} s - user/model input
+ * @returns {number} point index, or -1 when unparseable/off-board
+ */
 function pointFromName(s){
   const m=String(s||'').toLowerCase().replace(/\s+/g,'').match(/^([a-g])([1-7])$/);
   if(!m) return -1;
@@ -72,23 +94,57 @@ function pointFromName(s){
   return -1;
 }
 
+/**
+ * Fresh game state: empty board, full hands, human (P) to move.
+ * @returns {object} state {pts,hand,turn,removing,winner,quiet}
+ */
 function newState(){
   return {pts:new Array(24).fill(0),hand:[0,HAND,HAND],turn:P,removing:0,winner:0,quiet:0};
 }
+/**
+ * Copy a state; board and hand arrays are copied, scalars shared.
+ * @param {object} st - state to clone
+ * @returns {object} independent copy
+ */
 function clone(st){
   return {pts:st.pts.slice(),hand:st.hand.slice(),turn:st.turn,removing:st.removing,winner:st.winner,quiet:st.quiet};
 }
+/**
+ * Count pieces of a side currently on the board.
+ * @param {number[]} pts - board array (0 empty, P, A)
+ * @param {number} who - side to count (P or A)
+ * @returns {number} on-board piece count
+ */
 function countOn(pts,who){
   let n=0;
   for(let i=0;i<24;i++) if(pts[i]===who) n++;
   return n;
 }
+/**
+ * Total pieces a side owns: on board plus still in hand.
+ * @param {object} st - state
+ * @param {number} who - side (P or A)
+ * @returns {number} pieces remaining for that side
+ */
 function totalOf(st,who){ return countOn(st.pts,who)+st.hand[who]; }
+/**
+ * Indices of all empty board points.
+ * @param {number[]} pts - board array
+ * @returns {number[]} empty point indices
+ */
 function empties(pts){
   const out=[];
   for(let i=0;i<24;i++) if(!pts[i]) out.push(i);
   return out;
 }
+/**
+ * Whether point p lies on a completed mill: some line through p has all
+ * three points held by who.
+ * @param {number[]} pts - board array
+ * @param {number} who - side (P or A)
+ * @param {number} p - point index
+ * @returns {boolean} true if p is part of a mill for who
+ */
 function isMill(pts,who,p){
   const lines=LINES_OF[p];
   for(let k=0;k<lines.length;k++){
@@ -97,6 +153,12 @@ function isMill(pts,who,p){
   }
   return false;
 }
+/**
+ * Number of completed mills on the board for a side.
+ * @param {number[]} pts - board array
+ * @param {number} who - side (P or A)
+ * @returns {number} mill count
+ */
 function millCount(pts,who){
   let n=0;
   for(let k=0;k<LINES.length;k++){
@@ -105,6 +167,12 @@ function millCount(pts,who){
   }
   return n;
 }
+/**
+ * Indices (into LINES) of the completed mills for a side.
+ * @param {number[]} pts - board array
+ * @param {number} who - side (P or A)
+ * @returns {number[]} mill line indices
+ */
 function millsOf(pts,who){
   const out=[];
   for(let k=0;k<LINES.length;k++){
@@ -115,6 +183,13 @@ function millsOf(pts,who){
 }
 
 /* Pieces that may be taken: outside mills first, a mill piece only if every piece is in a mill. */
+/**
+ * Points the capturing side may take: pieces outside mills first; mill
+ * pieces only when every enemy piece is in a mill.
+ * @param {number[]} pts - board array
+ * @param {number} who - capturing side
+ * @returns {number[]} legal capture targets
+ */
 function captureTargets(pts,who){
   const opp=3-who;
   const free=[], all=[];
@@ -128,9 +203,24 @@ function captureTargets(pts,who){
 
 /* "Flying": hand empty AND exactly three pieces on the board → may slide to
    any empty point, not just along lines. */
+/**
+ * 'Flying' rule: hand empty and exactly three pieces left → may move to any
+ * empty point, not just line-adjacent ones.
+ * @param {object} st - state
+ * @param {number} who - side
+ * @returns {boolean} true when who may fly
+ */
 function flying(st,who){
   return st.hand[who]===0 && countOn(st.pts,who)===3;
 }
+/**
+ * Legal destinations for the piece at p: any empty point when flying,
+ * otherwise only empty points adjacent along a mill line.
+ * @param {object} st - state
+ * @param {number} who - side owning the piece
+ * @param {number} p - point index of the piece
+ * @returns {number[]} destination point indices
+ */
 function slideTargets(st,who,p){
   const out=[];
   if(flying(st,who)){
@@ -145,6 +235,12 @@ function slideTargets(st,who,p){
 /* Base moves for the side to move (no captures yet). */
 /* Two phases: while pieces remain in hand you may place anywhere; afterwards
    you slide (or fly). */
+/**
+ * All non-capture moves for the side to move: placements while pieces
+ * remain in hand, otherwise slides (or flights).
+ * @param {object} st - state
+ * @returns {object[]} moves {type:'place'|'move', to, from?}
+ */
 function baseMoves(st){
   const who=st.turn, out=[];
   if(st.hand[who]>0){
@@ -160,6 +256,11 @@ function baseMoves(st){
   return out;
 }
 
+/**
+ * Whether the side to move has any legal capture right now.
+ * @param {object} st - state
+ * @returns {boolean}
+ */
 function canCapture(st){
   return captureTargets(st.pts,st.turn).length>0;
 }
@@ -167,6 +268,13 @@ function canCapture(st){
 /* quiet counts consecutive moves (placements don't advance it) with no
    capture — the draw counter. A mill keeps the turn on `removing` so the
    capture is a separate ply. */
+/**
+ * Apply a placement/slide and handle the mill-capture sub-turn: `removing`
+ * is set (turn kept) when a mill was formed and a capture is pending.
+ * @param {object} st - state before the move
+ * @param {object} move - {type:'place'|'move', from?, to}
+ * @returns {object} new state after the move
+ */
 function applyBase(st,move){
   const c=clone(st);
   c.quiet=move.type==='move'?st.quiet+1:st.quiet;
@@ -190,6 +298,13 @@ function applyBase(st,move){
   return c;
 }
 
+/**
+ * Apply the capture half of a mill: remove the enemy piece at `point` and
+ * pass the turn; also resets the quiet-move counter.
+ * @param {object} st - state with `removing` set
+ * @param {number} point - enemy point to remove
+ * @returns {object} new state
+ */
 function applyCapture(st,point){
   const c=clone(st);
   const who=st.turn;
@@ -202,12 +317,24 @@ function applyCapture(st,point){
 }
 
 /* `who` just moved: if their opponent is down to two pieces in total, they win. */
+/**
+ * Set st.winner when the opponent of `who` is reduced below three pieces
+ * in total. Mutates st; skipped while `who` still owes a mill capture.
+ * @param {object} st - state (mutated)
+ * @param {number} who - side that just moved
+ */
 function checkWinner(st,who){
   if(st.removing===who) return;
   if(totalOf(st,3-who)<3) st.winner=who;
 }
 
 /* All child states: a move, plus every capture it earns. */
+/**
+ * All child states of st: each base move plus every capture it earns
+ * (a mill capture is a separate ply).
+ * @param {object} st - state
+ * @returns {object[]} successor states; empty when over or stuck
+ */
 function expand(st){
   const out=[];
   if(st.winner) return out;
@@ -230,6 +357,13 @@ function expand(st){
 }
 
 /* ---------- evaluation ---------- */
+/**
+ * Total slide destinations across all of a side's on-board pieces
+ * (0 while pieces remain in hand — they are not mobile yet).
+ * @param {object} st - state
+ * @param {number} who - side
+ * @returns {number} mobility score
+ */
 function mobilePieceCount(st,who){
   if(st.hand[who]>0) return 0;
   let n=0;
@@ -240,6 +374,13 @@ function mobilePieceCount(st,who){
   return n;
 }
 
+/**
+ * Count lines holding exactly two of who's pieces and no enemy piece —
+ * 'open threes' one move away from a mill.
+ * @param {number[]} pts - board array
+ * @param {number} who - side
+ * @returns {number} open-three count
+ */
 function openThrees(pts,who){
   let n=0;
   for(let k=0;k<LINES.length;k++){
@@ -254,6 +395,12 @@ function openThrees(pts,who){
   return n;
 }
 
+/**
+ * On-board pieces of who with no legal slide destination.
+ * @param {object} st - state
+ * @param {number} who - side
+ * @returns {number} blocked piece count
+ */
 function blockedPieces(st,who){
   if(st.hand[who]>0) return 0;
   let n=0;
@@ -262,10 +409,24 @@ function blockedPieces(st,who){
   }
   return n;
 }
+/**
+ * Whether the piece at p has at least one legal slide destination.
+ * @param {object} st - state
+ * @param {number} who - side
+ * @param {number} p - point index
+ * @returns {boolean}
+ */
 function sliding(st,who,p){ return slideTargets(st,who,p).length>0; }
 
 /* Weighted positional eval: piece count dominates, then mills, open threes
    (two-in-a-line with an empty third), mobility and blocked pieces. */
+/**
+ * Weighted positional score from `me`'s perspective: material dominates,
+ * then mills, open threes and mobility, minus blocked pieces.
+ * @param {object} st - state
+ * @param {number} me - side to evaluate for
+ * @returns {number} evaluation score
+ */
 function evaluate(st,me){
   const opp=3-me;
   let score=0;
@@ -282,6 +443,15 @@ const WIN=1000000;
 const ABORT={abort:true};
 let searchedNodes=0, searchDeadline=0;
 
+/**
+ * Negamax search with alpha-beta pruning to `depth` plies.
+ * @param {object} st - state
+ * @param {number} depth - remaining plies
+ * @param {number} alpha - alpha bound
+ * @param {number} beta - beta bound
+ * @returns {number} score from the side-to-move's view (±WIN on end)
+ * @throws {object} ABORT sentinel when the search deadline passes
+ */
 function negamax(st,depth,alpha,beta){
   if(st.winner) return st.winner===st.turn?WIN:-WIN;
   if(depth<=0) return evaluate(st,st.turn);
@@ -300,6 +470,11 @@ function negamax(st,depth,alpha,beta){
 }
 
 /* Shuffle for variety, then run the search. */
+/**
+ * Fisher-Yates shuffle, in place.
+ * @param {Array} arr - array to shuffle
+ * @returns {Array} the same array, shuffled
+ */
 function shuffle(arr){
   for(let i=arr.length-1;i>0;i--){
     const j=(Math.random()*(i+1))|0;
@@ -310,6 +485,13 @@ function shuffle(arr){
 
 /* Shuffle before sorting so equal-eval moves keep a random order — ties are
    broken randomly at the root for variety. */
+/**
+ * Score every root move to `depth` and return all moves tied for best —
+ * the caller picks randomly among them for variety.
+ * @param {object} st - state
+ * @param {number} depth - search depth
+ * @returns {object[]} best-scoring child states
+ */
 function searchRoot(st,depth){
   const kids=shuffle(expand(st));
   kids.sort(function(a,b){ return evaluate(b,st.turn)-evaluate(a,st.turn); });
@@ -325,6 +507,14 @@ function searchRoot(st,depth){
 /* Iterative deepening: deepen while there is time, keep the last finished depth.
    ABORT unwinds the stack when the deadline hits; bestKids then holds the
    previous completed depth's result. */
+/**
+ * Pick the engine's move: iterative deepening until the deadline, then a
+ * random choice among the best moves of the last completed depth.
+ * @param {object} st - state (side to move = AI)
+ * @param {number} maxDepth - depth cap
+ * @param {number} timeMs - soft time budget; 0 = no deadline
+ * @returns {object|null} move {type,from,to} or null when no move exists
+ */
 function chooseMove(st,maxDepth,timeMs){
   if(st.winner) return null;
   const all=expand(st);
@@ -348,6 +538,13 @@ function chooseMove(st,maxDepth,timeMs){
 }
 
 /* Work out which move (and capture) turned st into next. */
+/**
+ * Recover which move (and capture) produced `next` from `st`, by diffing
+ * the two boards.
+ * @param {object} st - state before the move
+ * @param {object} next - state after the move
+ * @returns {object} {type:'place'|'move', from, to, capture}
+ */
 function diffMove(st,next){
   const who=st.turn;
   let from=-1, to=-1, captured=-1;
@@ -360,6 +557,13 @@ function diffMove(st,next){
   return {type:from<0?'place':'move',from:from,to:to,capture:captured};
 }
 
+/**
+ * Find an enemy point present in st but removed in next (the captured
+ * piece).
+ * @param {object} st - state before
+ * @param {object} next - state after
+ * @returns {number} captured point index or -1
+ */
 function findCapture(st,next){
   for(let p=0;p<24;p++){
     if(st.pts[p] && !next.pts[p] && st.pts[p]!==st.turn) return p;
@@ -368,6 +572,11 @@ function findCapture(st,next){
 }
 
 /* ---------- model helpers (pure) ---------- */
+/**
+ * Render the board as a 7x7 ASCII grid for the model prompt.
+ * @param {object} st - state
+ * @returns {string} grid text with row numbers and a-g column footer
+ */
 function boardText(st){
   const grid=[];
   for(let r=0;r<7;r++) grid.push(new Array(7).fill('.'));
@@ -380,6 +589,11 @@ function boardText(st){
   return rows.join('\n');
 }
 
+/**
+ * Compact text form of a move: 'd2' for a placement, 'd2-d3' for a slide.
+ * @param {object} move - move {type,to,from?}
+ * @returns {string} move text
+ */
 function moveText(move){
   if(!move) return '';
   if(move.type==='place') return pointName(move.to);
@@ -387,6 +601,12 @@ function moveText(move){
 }
 
 /* Placements have no origin, so compare by kind and destination. */
+/**
+ * Whether two moves are identical; placements compare by destination only.
+ * @param {object} a - move or null
+ * @param {object} b - move or null
+ * @returns {boolean}
+ */
 function sameMove(a,b){
   if(!a||!b) return false;
   if(a.type!==b.type || a.to!==b.to) return false;
@@ -394,6 +614,12 @@ function sameMove(a,b){
 }
 
 /* Accept "d2", "d2-d3", "d2 d3", "d2 to d3". */
+/**
+ * Parse free text ('d2', 'd2-d3', 'd2 d3', 'd2 to d3') into a legal move.
+ * @param {string} str - raw input
+ * @param {object[]} legal - legal moves to match against
+ * @returns {object|null} matching move or null
+ */
 function parseMoveText(str,legal){
   const s=String(str||'').toLowerCase().replace(/\s+/g,' ').trim();
   for(let k=0;k<legal.length;k++){
@@ -413,21 +639,54 @@ function parseMoveText(str,legal){
 /* ------------------------------------------------------------------ *
  * Config (same conventions as the other aikit tools)
  * ------------------------------------------------------------------ */
+/**
+ * Query-selector helper bound to document (or a root element).
+ * @param {string} s - CSS selector
+ * @param {Element} [r] - root to search within
+ * @returns {Element|null} first match
+ */
 const $=(s,r)=>(r||document).querySelector(s);
+/**
+ * querySelectorAll helper returning a plain array.
+ * @param {string} s - CSS selector
+ * @param {Element} [r] - root to search within
+ * @returns {Element[]} all matches
+ */
 const $$=(s,r)=>Array.from((r||document).querySelectorAll(s));
+/**
+ * HTML-escape a value for safe innerHTML insertion.
+ * @param {*} s - value to escape
+ * @returns {string} escaped string
+ */
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+/**
+ * Promise resolving after ms milliseconds.
+ * @param {number} ms - delay
+ * @returns {Promise<void>}
+ */
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 
 const LS_KEY='ninemensmorris-ai';
 const DEFAULT_CFG={baseUrl:'',apiKey:'',model:'',temperature:0.2};
 const S={cfg:Object.assign({},DEFAULT_CFG)};
 
+/**
+ * Persist S.cfg to localStorage (best effort; storage may be unavailable).
+ */
 function saveCfg(){ try{ localStorage.setItem(LS_KEY,JSON.stringify({cfg:S.cfg})); }catch(e){} }
+/**
+ * Load the saved config from localStorage into S.cfg, merged over defaults.
+ */
 function loadCfg(){
   let d=null;
   try{ d=JSON.parse(localStorage.getItem(LS_KEY)||'null'); }catch(e){ d=null; }
   if(d && d.cfg) S.cfg=Object.assign({},DEFAULT_CFG,d.cfg);
 }
+/**
+ * Whether an AI endpoint is usable: base URL and model set, plus a key —
+ * unless the host looks self-hosted (non api.openai.com).
+ * @returns {boolean}
+ */
 function modelReady(){
   const c=S.cfg;
   /* apiKey is only mandatory for api.openai.com; self-hosted gateways may be open. */
@@ -435,6 +694,11 @@ function modelReady(){
   if(c.apiKey && c.apiKey.trim()) return true;
   return !/api\.openai\.com/i.test(c.baseUrl);
 }
+/**
+ * Normalize a base URL to the full chat-completions endpoint URL.
+ * @param {string} raw - user-entered base URL
+ * @returns {string} endpoint URL, or '' when empty
+ */
 function resolveEndpoint(raw){
   let u=String(raw||'').trim().replace(/\s+/g,'');
   if(!u) return '';
@@ -443,7 +707,16 @@ function resolveEndpoint(raw){
   if(/\/v\d+[a-z0-9]*$/i.test(u)) return u+'/chat/completions';
   return u+'/v1/chat/completions';
 }
+/**
+ * /models URL for the configured endpoint (powers the model picker).
+ * @returns {string}
+ */
 function modelsEndpoint(){ return resolveEndpoint(S.cfg.baseUrl).replace(/\/chat\/completions$/i,'')+'/models'; }
+/**
+ * Request headers for the endpoint, adding Bearer auth when a key is set.
+ * @param {object} cfg - config with apiKey
+ * @returns {object} headers
+ */
 function authHeaders(cfg){
   const h={'Content-Type':'application/json'};
   if(cfg.apiKey && cfg.apiKey.trim()) h.Authorization='Bearer '+cfg.apiKey.trim();
@@ -451,6 +724,11 @@ function authHeaders(cfg){
 }
 /* fetch rejects with TypeError on network failure and AbortError on timeout —
    map both to friendly messages before the generic fallback. */
+/**
+ * Map a fetch/chat error to a localized user-facing message.
+ * @param {*} err - thrown error
+ * @returns {string} localized message
+ */
 function describeFetchError(err){
   if(err && err.name==='AbortError') return t('err.timeout');
   if(err && err.status) return err.message;
@@ -458,6 +736,15 @@ function describeFetchError(err){
   return (err && err.message) || t('err.generic');
 }
 
+/**
+ * POST a chat-completions request and return the assistant text.
+ * @param {Array} messages - chat messages [{role,content}]
+ * @param {object} [opts] - options
+ * @param {number} [opts.temperature] - overrides configured temperature
+ * @param {number} [opts.maxTokens] - max_tokens (default 200)
+ * @returns {Promise<string>} assistant reply text
+ * @throws {Error} localized message on transport/API/parse failure
+ */
 async function chat(messages,opts){
   opts=opts||{};
   const url=resolveEndpoint(S.cfg.baseUrl);
@@ -521,6 +808,11 @@ let G={
 };
 let aiTimer=null;
 
+/**
+ * UI phase name for a state: 'over' | 'remove' | 'place' | 'move'.
+ * @param {object} st - state
+ * @returns {string} phase name
+ */
 function phaseOf(st){
   if(st.winner) return 'over';
   if(st.removing) return 'remove';
@@ -530,8 +822,17 @@ function phaseOf(st){
 /* ------------------------------------------------------------------ *
  * Board rendering
  * ------------------------------------------------------------------ */
+/**
+ * 'x,y' coordinate string of a point for SVG polyline points.
+ * @param {number} i - point index
+ * @returns {string}
+ */
 function svgPoint(i){ return POINTS[i].join(','); }
 
+/**
+ * Rebuild the SVG board markup: mill lines, points, pieces, and the
+ * selection / slide-target / capture rings for the current phase.
+ */
 function renderBoard(){
   const st=G.st;
   const parts=[];
@@ -567,6 +868,10 @@ function renderBoard(){
   $('#board').classList.toggle('waiting', G.phase!=='place'&&G.phase!=='move'&&G.phase!=='remove');
 }
 
+/**
+ * Contextual hint line for the current phase.
+ * @returns {string} localized hint
+ */
 function hintText(){
   if(G.phase==='start') return t('hint.pickColour');
   if(G.phase==='over') return t('hint.over');
@@ -576,10 +881,18 @@ function hintText(){
   return t('hint.select');
 }
 
+/**
+ * Status sub-label: 'placing' while pieces remain in hand, else 'sliding'.
+ * @returns {string} localized label
+ */
 function phaseSub(){
   return (G.phase==='place'||G.st.hand[G.st.turn]>0)?t('status.placing'):t('status.sliding');
 }
 
+/**
+ * Update the header status chip, piece counters, thought line, board meta
+ * and undo-button state.
+ */
 function renderStatus(){
   const st=G.st;
   const dot=$('#turnDot'), chip=$('#turnChip'), sub=$('#turnSub');
@@ -622,6 +935,9 @@ function renderStatus(){
   $('#undoBtn').disabled=G.history.length<2 && G.phase!=='remove';
 }
 
+/**
+ * Re-render the board and the status panel together.
+ */
 function render(){
   renderBoard();
   renderStatus();
@@ -630,9 +946,17 @@ function render(){
 /* ------------------------------------------------------------------ *
  * Turns
  * ------------------------------------------------------------------ */
+/**
+ * Serialize the current state for the undo history.
+ * @returns {string} JSON snapshot
+ */
 function snapshot(){
   return JSON.stringify({pts:G.st.pts,hand:G.st.hand,turn:G.st.turn,removing:G.st.removing,winner:G.st.winner,quiet:G.st.quiet});
 }
+/**
+ * Restore a JSON snapshot into G.st and reset UI markers/phase.
+ * @param {string} json - snapshot from snapshot()
+ */
 function restore(json){
   const d=JSON.parse(json);
   G.st={pts:d.pts.slice(),hand:d.hand.slice(),turn:d.turn,removing:d.removing,winner:d.winner,quiet:d.quiet};
@@ -645,6 +969,10 @@ function restore(json){
 
 /* History stores a snapshot at the start of each human turn, so a normal undo
    restores the state before the human's last move (and the AI's reply). */
+/**
+ * Hand control to the human: snapshot for undo, set turn/phase, render,
+ * and end the game early if it is already decided.
+ */
 function beginHumanTurn(){
   G.st.turn=P;
   G.selected=-1;
@@ -654,6 +982,11 @@ function beginHumanTurn(){
   finishIfOver();
 }
 
+/**
+ * Handle a click/key on board point i during the human's turn: place,
+ * select/slide, or mill capture, with toast feedback on illegal input.
+ * @param {number} i - point index
+ */
 function humanPoint(i){
   const st=G.st;
   if(G.phase==='start' || G.phase==='over' || st.turn!==P) return;
@@ -690,6 +1023,11 @@ function humanPoint(i){
   }
 }
 
+/**
+ * Apply the human's placement/slide, then route to the capture phase,
+ * the AI turn, or the end of the game.
+ * @param {object} move - {type,to,from?}
+ */
 function afterHumanBase(move){
   const st=G.st;
   G.last=move.to;
@@ -701,6 +1039,11 @@ function afterHumanBase(move){
   beginAITurn();
 }
 
+/**
+ * Apply a mill capture by `who`, then hand over to the next side.
+ * @param {number} point - captured point index
+ * @param {number} who - capturing side (P or A)
+ */
 function takePiece(point,who){
   const st=G.st;
   G.st=applyCapture(st,point);
@@ -712,6 +1055,10 @@ function takePiece(point,who){
   if(who===P) beginAITurn(); else beginHumanTurn();
 }
 
+/**
+ * Detect stuck/draw/win after a move and show the end dialog.
+ * @returns {boolean} true when the game has ended
+ */
 function finishIfOver(){
   const st=G.st;
   /* Stuck = side to move has no legal move and hasn't won → opponent wins. */
@@ -728,6 +1075,10 @@ function finishIfOver(){
   return false;
 }
 
+/**
+ * Hand control to the AI: set turn/phase, render, and schedule aiTurn
+ * after a short delay so the UI can paint 'AI thinking'.
+ */
 function beginAITurn(){
   G.st.turn=A;
   G.selected=-1;
@@ -737,6 +1088,11 @@ function beginAITurn(){
   aiTimer=setTimeout(function(){ aiTurn(); },420);
 }
 
+/**
+ * Run one AI turn: pick a mill capture by heuristic, else ask the model
+ * (when configured) or fall back to the local search; apply the move.
+ * @returns {Promise<void>}
+ */
 async function aiTurn(){
   if(G.phase==='over'||G.st.turn!==A) return;
   const st=G.st;
@@ -799,6 +1155,11 @@ async function aiTurn(){
   beginHumanTurn();
 }
 
+/**
+ * Show the end-of-game dialog with the headline/body matching the result.
+ * @param {number} wonBy - P, A, or 0 for a draw
+ * @param {string} reason - 'pieces' | 'stuck' | 'draw'
+ */
 function endGame(wonBy,reason){
   const st=G.st;
   G.phase='over';
@@ -823,6 +1184,9 @@ function endGame(wonBy,reason){
   $('#endClose').focus();
 }
 
+/**
+ * Undo one human+AI move pair (or just the pending mill capture).
+ */
 function undo(){
   clearTimeout(aiTimer);
   if(G.phase==='remove'){
@@ -840,10 +1204,18 @@ function undo(){
   toast(t('toast.pairBack'));
 }
 
+/**
+ * Mark the pressed button in a pick row (colour / first-player).
+ * @param {string} rowSel - CSS selector of the button row
+ * @param {Element} btn - the pressed button
+ */
 function setPick(rowSel,btn){
   $$(rowSel+' .pickBtn').forEach(function(b){ b.setAttribute('aria-pressed', b===btn?'true':'false'); });
 }
 
+/**
+ * Reset all game state and show the start overlay (colour/first pickers).
+ */
 function showStart(){
   clearTimeout(aiTimer);
   G.st=newState();
@@ -864,6 +1236,10 @@ function showStart(){
   $('#startBtn').focus();
 }
 
+/**
+ * Read the picker state and begin the game with the chosen colour and
+ * first player.
+ */
 function startGame(){
   const colour=$('#colourRow [aria-pressed="true"]');
   const first=$('#firstRow [aria-pressed="true"]');
@@ -888,6 +1264,11 @@ const AI_SYSTEM=[
   'Reply with one JSON object and nothing else: {"move":"<point or from-to>","thought":"<12 words at most>"}'
 ].join('\n');
 
+/**
+ * Build the user prompt for the model: ASCII board, piece lists, mills
+ * and the legal-move list.
+ * @returns {string} prompt text
+ */
 function aiPrompt(){
   const st=G.st;
   const legal=baseMoves(st);
@@ -906,6 +1287,12 @@ function aiPrompt(){
   ].join('\n');
 }
 
+/**
+ * Extract {move,thought} from a model reply, tolerating ``` fences and
+ * surrounding prose by brace-matching the first JSON object.
+ * @param {string} raw - raw model reply
+ * @returns {object} {move:string, thought:string}
+ */
 function parseMoveReply(raw){
   const s=String(raw||'').replace(/```(?:json)?/gi,'');
   let obj=null;
@@ -924,6 +1311,11 @@ function parseMoveReply(raw){
   return {move:String(move),thought:String(thought).slice(0,160)};
 }
 
+/**
+ * Ask the model for a legal move, re-asking up to 3 times when the reply
+ * is refused; every candidate is validated against baseMoves.
+ * @returns {Promise<object|null>} {move,thought} or null on repeated failure
+ */
 async function requestModelMove(){
   const msgs=[
     {role:'system',content:AI_SYSTEM+AI_LANG_NOTE},
@@ -951,11 +1343,19 @@ async function requestModelMove(){
  * Toast & settings
  * ------------------------------------------------------------------ */
 let toastTimer=null;
+/**
+ * Hide the toast and cancel its auto-hide timer.
+ */
 function hideToast(){
   clearTimeout(toastTimer);
   $('#toast').classList.remove('show');
 }
 
+/**
+ * Show a transient toast message.
+ * @param {string} msg - message text
+ * @param {number} [ms] - visible duration (default 2600)
+ */
 function toast(msg,ms){
   const el=$('#toast');
   el.textContent=msg;
@@ -964,6 +1364,10 @@ function toast(msg,ms){
   toastTimer=setTimeout(function(){ el.classList.remove('show'); },ms||2600);
 }
 
+/**
+ * Refresh the header pill, badges and connect/settings buttons to reflect
+ * whether a model endpoint is configured.
+ */
 function syncAiLabels(){
   const ready=modelReady();
   const name=ready ? String(S.cfg.model||'AI') : t('status.local');
@@ -978,6 +1382,9 @@ function syncAiLabels(){
     : t('ai.lineLocal');
 }
 
+/**
+ * Populate the AI settings sheet from S.cfg and show it.
+ */
 function openSettings(){
   $('#cfgUrl').value=S.cfg.baseUrl||'';
   $('#cfgKey').value=S.cfg.apiKey||'';
@@ -993,8 +1400,14 @@ function openSettings(){
   $('#toggleKey').textContent=t('settings.show');
   $('#settingsSheet').hidden=false;
 }
+/**
+ * Hide the AI settings sheet.
+ */
 function closeSettings(){ $('#settingsSheet').hidden=true; }
 
+/**
+ * Read the settings form into S.cfg, persist it, refresh labels and close.
+ */
 function saveSettings(){
   S.cfg={
     baseUrl:$('#cfgUrl').value.trim()||DEFAULT_CFG.baseUrl,
@@ -1008,6 +1421,11 @@ function saveSettings(){
   toast(modelReady() ? t('toast.savedAI',{model:S.cfg.model}) : t('toast.savedLocal'));
 }
 
+/**
+ * Send a one-word ping to the endpoint typed in the form (without
+ * committing it to S.cfg) and report the result.
+ * @returns {Promise<void>}
+ */
 async function testConnection(){
   const btn=$('#testConn'), out=$('#testResult');
   const cfg={baseUrl:$('#cfgUrl').value.trim(),apiKey:$('#cfgKey').value,model:$('#cfgModel').value.trim(),temperature:0.2};
@@ -1034,6 +1452,11 @@ async function testConnection(){
   }
 }
 
+/**
+ * Query the endpoint's /models list and render the returned ids as
+ * clickable chips in the settings form.
+ * @returns {Promise<void>}
+ */
 async function fetchModels(){
   const btn=$('#fetchModels'), box=$('#modelChips');
   btn.disabled=true;
@@ -1056,6 +1479,10 @@ async function fetchModels(){
 /* ------------------------------------------------------------------ *
  * Wiring & boot
  * ------------------------------------------------------------------ */
+/**
+ * Attach all DOM event listeners (board, keyboard, settings, dialogs,
+ * language menu, share, contact form).
+ */
 function wire(){
   $('#settingsBtn').onclick=openSettings;
   $('#connectBtn').onclick=openSettings;
@@ -1121,6 +1548,9 @@ function wire(){
     const langFull = langBtn.querySelector('.lang-full');
     const langCode = langBtn.querySelector('.lang-code');
     const curFile = location.pathname.split('/').pop() || 'index.html';
+    /**
+     * Highlight the language-menu item matching the current page file.
+     */
     const markLang = () => {
       langItems.forEach(li => {
         const on = li.dataset.value === curFile;
@@ -1128,6 +1558,9 @@ function wire(){
         if (on) { langFull.textContent = li.dataset.full; langCode.textContent = li.dataset.code; }
       });
     };
+    /**
+     * Close the language dropdown and reset its aria-expanded state.
+     */
     const closeLang = () => { langMenu.hidden = true; langBtn.setAttribute('aria-expanded', 'false'); };
     markLang();
     langBtn.addEventListener('click', e => {
@@ -1142,6 +1575,10 @@ function wire(){
   }
 
   /* ---------- Share ---------- */
+  /**
+   * Share the page via the Web Share API, falling back to clipboard copy.
+   * @returns {Promise<void>}
+   */
   const sharePage = async () => {
     const data = { title: document.title, url: location.href };
     try {
@@ -1162,6 +1599,9 @@ function wire(){
   const contactForm = document.getElementById('contactForm');
   const contactStatus = document.getElementById('contactStatus');
   const cfSend = document.getElementById('cfSend');
+  /**
+   * Hide the contact dialog.
+   */
   const closeContact = () => { if (contactSheet) contactSheet.hidden = true; };
   document.querySelectorAll('[data-contact-open]').forEach(btn => btn.addEventListener('click', () => {
     if (!contactSheet) return;
@@ -1176,6 +1616,11 @@ function wire(){
   if (contactForm) contactForm.addEventListener('submit', async ev => {
     ev.preventDefault();
     if (cfSend.disabled) return;
+    /**
+     * Show a validation/result message inside the contact dialog.
+     * @param {string} msg - message text
+     * @param {boolean} ok - true for success styling, false for error
+     */
     const status = (msg, ok) => {
       contactStatus.hidden = false;
       contactStatus.textContent = msg;
