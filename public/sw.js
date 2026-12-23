@@ -5,7 +5,7 @@
 // and allow-listed CDN hosts are cached; user-configured API calls are never
 // intercepted.
 
-const CACHE = 'ninemensmorris-ai-v1';
+const CACHE = 'ninemensmorris-ai-v2';
 
 // Origins we treat as immutable CDN assets (versioned URLs, safe to cache
 // aggressively). Covers Google Fonts.

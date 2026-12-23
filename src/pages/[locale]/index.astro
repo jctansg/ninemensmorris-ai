@@ -1,0 +1,18 @@
+---
+import Base from '../../layouts/Base.astro';
+import { PREFIXED_LOCALES } from '../../lib/locales.js';
+import NineMensMorris from '../../pageComponents/NineMensMorris.astro';
+
+export function getStaticPaths() {
+  return PREFIXED_LOCALES.map((locale) => ({
+    params: { locale: locale.prefix },
+    props: { lang: locale.code },
+  }));
+}
+
+const { lang } = Astro.props;
+---
+
+<Base lang={lang}>
+  <NineMensMorris lang={lang} />
+</Base>
